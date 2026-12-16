@@ -21,8 +21,8 @@ public static class ChallengeSyncPlan
 {
     public sealed record TaskChange(long TaskId, string Key, string Reason);
 
-    public const string ReasonResolved = "already done in the current OSM data";
-    public const string ReasonRetired = "no longer matches the GBFS feed";
+    public const string ReasonResolved = "already done in OSM";
+    public const string ReasonRetired = "no longer applies";
 
     /// <param name="Keep">
     /// Open tasks that stay open. An upload closes every open task it leaves out, so

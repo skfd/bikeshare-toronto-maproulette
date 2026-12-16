@@ -235,6 +235,19 @@ public class MaprouletteSyncTests
     }
 
     [Test]
+    public async Task ClosingTheLastOpenTaskSendsAnEmptyUpload()
+    {
+        _server.Challenges[Duplicates].AddRange(new[] { ("node/1", 0), ("node/2", 5) });
+
+        var outcome = await Refresh(osm: Array.Empty<string>(), gbfs: Array.Empty<string>());
+
+        Assert.That(outcome.Failures, Is.Empty);
+        Assert.That(_server.Uploads.Single().Features, Is.Empty);
+        Assert.That(StatusOf(Duplicates, "node/1"), Is.EqualTo(MaprouletteApi.StatusClosed));
+        Assert.That(StatusOf(Duplicates, "node/2"), Is.EqualTo(MaprouletteApi.StatusAlreadyFixed));
+    }
+
+    [Test]
     public async Task OneRefusedNewTaskDoesNotStopTheRestButFailsTheSync()
     {
         _server.Challenges[Added].Add(("old", 0));
@@ -316,7 +329,7 @@ public class MaprouletteSyncTests
         var outcome = await Refresh(osm: new[] { "mapped" }, gbfs: new[] { "mapped", "new" });
 
         Assert.That((outcome.Created, outcome.Closed), Is.EqualTo((1, 1)));
-        Assert.That(outcome.Notes, Has.Some.Contains("+ new").And.Some.Contains("- mapped"));
+        Assert.That(outcome.Notes, Has.Some.Contains("+ new").And.Some.Contains("- mapped (task 101000): the station is in OSM now"));
         Assert.That(_server.Requests, Has.All.Property("Method").EqualTo(HttpMethod.Get));
         Assert.That(MaprouletteManifest.Load(_system.Name).Challenges["added"].TaskKeys, Is.Empty);
     }

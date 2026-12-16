@@ -165,7 +165,7 @@ public static class MaprouletteSync
             notes.Add($"{challengeName} (challenge {record.ChallengeId}): " +
                       $"would create {plan.NewKeys.Count}, close {plan.Closures.Count}, keep {plan.Keep.Count} open");
             notes.AddRange(plan.NewKeys.Select(k => $"  + {k}"));
-            notes.AddRange(plan.Closures.Select(c => $"  - {c.Key} (task {c.TaskId}): {c.Reason}"));
+            notes.AddRange(plan.Closures.Select(c => $"  - {c.Key} (task {c.TaskId}): {Explain(kind.Key, c.Reason)}"));
             return (plan.NewKeys.Count, plan.Closures.Count);
         }
 
@@ -175,7 +175,7 @@ public static class MaprouletteSync
         foreach (var closure in plan.Closures)
         {
             Log.Information("Closed task {TaskId} ({Key}) in {Challenge}: {Reason}",
-                closure.TaskId, closure.Key, record.Name, closure.Reason);
+                closure.TaskId, closure.Key, record.Name, Explain(kind.Key, closure.Reason));
         }
 
         var refusedKeys = result.Refused.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
@@ -222,6 +222,16 @@ public static class MaprouletteSync
 
         return upload;
     }
+
+    /// <summary>What a closure's reason means for this kind of task; see <see cref="Evidence"/>.</summary>
+    private static string Explain(string kindKey, string reason) => (kindKey, reason) switch
+    {
+        ("added", ChallengeSyncPlan.ReasonResolved) => "the station is in OSM now",
+        ("added", _) => "the station left the feed",
+        ("removed", ChallengeSyncPlan.ReasonResolved) => "the station is gone from OSM",
+        ("removed", _) => "the station is back in the feed",
+        _ => "the object is gone from OSM",
+    };
 
     /// <summary>
     /// Which live tasks have primary evidence that they are finished or moot.
