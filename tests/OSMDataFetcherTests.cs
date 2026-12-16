@@ -250,6 +250,34 @@ public class OSMDataFetcherTests
         Assert.That(handler.SendCount, Is.EqualTo(1), "4xx (other than 429) should not be retried");
     }
 
+    [TestCase("<html><p>Error: runtime error: open64: 2 No such file </p></html>", "runtime error: open64: 2 No such file")]
+    [TestCase("{\"elements\":[],\"remark\":\"runtime error: Query timed out\"}", "incomplete")]
+    [TestCase("{\"osm3s\":{\"timestamp_osm_base\":\"119222\"},\"elements\":[]}", "unknown age")]
+    [TestCase("{\"osm3s\":{\"timestamp_osm_base\":\"2026-12-01T00:00:00Z\"},\"elements\":[]}", "data from 2026-12-01")]
+    [TestCase("{\"osm3s\":{\"timestamp_osm_base\":\"2026-12-16T08:10:47Z\"},\"elements\":[]}", null)]
+    public void AnOkAnswerCanStillBeUnusable(string body, string? problem)
+    {
+        var reason = OSMDataFetcher.UnusableReason(body, new DateTime(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc));
+        Assert.That(reason, problem == null ? Is.Null : Does.Contain(problem));
+    }
+
+    [Test]
+    public async Task FailsOverWhenAnOkAnswerIsAnErrorPage()
+    {
+        var node = new { type="node", id=9003, version=1, lat=43.1, lon=-79.2, tags=new { bicycle_rental="docking_station", name="Failover", @ref="R3" } };
+        var handler = new StubHandler(new[]
+        {
+            (HttpStatusCode.OK, "<html>Error: runtime error: duplicate_query</html>"),
+            (HttpStatusCode.OK, WrapElements(node)),
+        });
+        var fetcher = FastRetryFetcher(handler, new[] { "https://primary.test/api/interpreter", "https://mirror.test/api/interpreter" }, maxAttempts: 1);
+
+        var result = await fetcher.FetchFromOverpassApiAsync("TestFailover");
+
+        Assert.That(result.Count, Is.EqualTo(1));
+        Assert.That(handler.RequestUris[1].Host, Is.EqualTo("mirror.test"));
+    }
+
     [Test]
     public async Task FailsOverToNextEndpoint()
     {

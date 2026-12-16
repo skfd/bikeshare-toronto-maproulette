@@ -699,11 +699,27 @@ out meta;
 
                         if (response.IsSuccessStatusCode)
                         {
-                            if (attempt > 1 || epIdx > 0)
+                            var answer = await response.Content.ReadAsStringAsync();
+                            var problem = UnusableReason(answer, DateTime.UtcNow);
+                            if (problem == null)
                             {
-                                Log.Information("Overpass request succeeded at {Endpoint} on attempt {Attempt}", endpoint, attempt);
+                                if (attempt > 1 || epIdx > 0)
+                                {
+                                    Log.Information("Overpass request succeeded at {Endpoint} on attempt {Attempt}", endpoint, attempt);
+                                }
+                                return answer;
                             }
-                            return await response.Content.ReadAsStringAsync();
+
+                            lastError = new Exception($"Overpass API gave an unusable answer at {endpoint}: {problem}");
+                            if (attempt < _maxAttempts)
+                            {
+                                var delay = BackoffDelay(attempt);
+                                Log.Warning("Overpass {Host} gave an unusable answer (attempt {Attempt}/{Max}); waiting {Delay}s before retry: {Problem}",
+                                    host, attempt, _maxAttempts, delay.TotalSeconds, problem);
+                                ConsoleUI.PrintWarning($"Overpass {host}: {problem}. Retrying in {delay.TotalSeconds:F0}s (attempt {attempt}/{_maxAttempts}).");
+                                await Task.Delay(delay);
+                            }
+                            continue;
                         }
 
                         var status = (int)response.StatusCode;
@@ -781,6 +797,47 @@ out meta;
 
             throw lastError ?? new Exception("All Overpass endpoints exhausted");
         }
+
+        /// <summary>
+        /// Why a 200 answer can't be used, or null if it can. Overpass reports its own
+        /// failures with status 200: an HTML error page, or JSON cut short with a "remark".
+        /// A mirror may also hold old data, or (overpass.osm.ch, for anything outside
+        /// Switzerland) none at all, which would read as "every station is missing in OSM".
+        /// </summary>
+        public static string? UnusableReason(string body, DateTime utcNow)
+        {
+            JsonElement root;
+            try
+            {
+                root = JsonSerializer.Deserialize<JsonElement>(body);
+            }
+            catch (JsonException)
+            {
+                var error = System.Text.RegularExpressions.Regex.Match(body, @"(runtime|parse|static) error: [^<\r\n]*");
+                return "not JSON" + (error.Success ? $" ({Truncate(error.Value.Trim(), 200)})" : "");
+            }
+
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("elements", out var elements) || elements.ValueKind != JsonValueKind.Array)
+                return "no elements list";
+
+            if (root.TryGetProperty("remark", out var remark) && remark.ToString().Contains("error", StringComparison.OrdinalIgnoreCase))
+                return $"incomplete result ({Truncate(remark.ToString(), 200)})";
+
+            if (root.TryGetProperty("osm3s", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+                meta.TryGetProperty("timestamp_osm_base", out var stamp))
+            {
+                if (!DateTime.TryParse(stamp.ToString(), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var asOf))
+                    return $"data of unknown age ({Truncate(stamp.ToString(), 40)})";
+                if (utcNow - asOf > MaxDataAge)
+                    return $"data from {asOf:yyyy-MM-dd}";
+            }
+
+            return null;
+        }
+
+        private static readonly TimeSpan MaxDataAge = TimeSpan.FromDays(2);
 
         private TimeSpan BackoffDelay(int attempt)
         {
