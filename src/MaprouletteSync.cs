@@ -15,25 +15,35 @@ namespace prepareBikeParking;
 /// </summary>
 public static class MaprouletteSync
 {
+    /// <summary>
+    /// Set by --dry-run: work out what a sync would change, and change nothing. Needs
+    /// no access token, because everything it reads is public.
+    /// </summary>
+    public static bool DryRun { get; set; }
+
     /// <summary>One challenge type: where its tasks come from and how it is described.</summary>
     private sealed record ChallengeKind(
         string Key,
         string TitleSuffix,
         string SourceFile,
-        string InstructionFile,
-        int Difficulty);
+        string InstructionFile);
 
     private static readonly ChallengeKind[] Kinds =
     {
         new("added", "Stations missing in OSM", "bikeshare_missing_in_osm.geojson",
-            Path.Combine("instructions", "added.md"), 3),
+            Path.Combine("instructions", "added.md")),
         new("removed", "OSM stations no longer in the feed", "bikeshare_extra_in_osm.geojson",
-            Path.Combine("instructions", "removed.md"), 2),
+            Path.Combine("instructions", "removed.md")),
         new("duplicates", "Duplicate ref values", "bikeshare_osm_duplicates.geojson",
-            Path.Combine("instructions", "duplicates.md"), 2),
+            Path.Combine("instructions", "duplicates.md")),
     };
 
-    public sealed record SyncOutcome(int Created, int Closed, IReadOnlyList<string> Notes);
+    /// <param name="Failures">What did not get synced. Any entry means the run failed.</param>
+    public sealed record SyncOutcome(
+        int Created,
+        int Closed,
+        IReadOnlyList<string> Notes,
+        IReadOnlyList<string> Failures);
 
     /// <summary>
     /// Bring every challenge for a system up to date.
@@ -53,6 +63,7 @@ public static class MaprouletteSync
         var created = 0;
         var closed = 0;
         var notes = new List<string>();
+        var failures = new List<string>();
 
         foreach (var kind in Kinds)
         {
@@ -68,30 +79,31 @@ public static class MaprouletteSync
 
             try
             {
-                var (added, shut, note) = await RefreshKindAsync(system, kind, manifest, osmKeys, gbfsKeys);
+                var (added, shut) = await RefreshKindAsync(system, kind, manifest, osmKeys, gbfsKeys, notes, failures);
                 created += added;
                 closed += shut;
-                if (note != null) notes.Add(note);
             }
             catch (Exception ex)
             {
                 // One challenge type failing must not abandon the others, nor lose
                 // the manifest updates already made for them.
                 Log.Error(ex, "Refresh failed for {System} / {Kind}", system.Name, kind.Key);
-                notes.Add($"{kind.Key}: refresh failed - {ex.Message}");
+                failures.Add($"{kind.Key}: {ex.Message}");
             }
         }
 
-        manifest.Save(system.Name);
-        return new SyncOutcome(created, closed, notes);
+        if (!DryRun) manifest.Save(system.Name);
+        return new SyncOutcome(created, closed, notes, failures);
     }
 
-    private static async Task<(int Created, int Closed, string? Note)> RefreshKindAsync(
+    private static async Task<(int Created, int Closed)> RefreshKindAsync(
         BikeShareSystem system,
         ChallengeKind kind,
         MaprouletteManifest manifest,
         IReadOnlySet<string> osmKeys,
-        IReadOnlySet<string> gbfsKeys)
+        IReadOnlySet<string> gbfsKeys,
+        List<string> notes,
+        List<string> failures)
     {
         var sourcePath = FileManager.GetSystemFullPath(system.Name, kind.SourceFile);
         var hasSource = File.Exists(sourcePath);
@@ -102,24 +114,22 @@ public static class MaprouletteSync
         // Nothing to do and nothing to maintain: don't create an empty challenge.
         if (entries.Count == 0 && record == null)
         {
-            return (0, 0, null);
+            return (0, 0);
         }
 
         var challengeName = $"{system.Name} — {kind.TitleSuffix}";
 
         if (record == null)
         {
-            // The manifest may simply have been lost; adopt an existing challenge of
-            // the same name rather than creating a second one beside it.
-            var existing = await MaprouletteApi.FindChallengeByNameAsync(system.MaprouletteProjectId, challengeName);
-            var instruction = await ReadInstructionAsync(system.Name, kind);
-
-            var challengeId = existing ?? await MaprouletteApi.CreateChallengeAsync(
-                system.MaprouletteProjectId,
-                challengeName,
-                instruction,
-                $"{kind.TitleSuffix} for {system.Name} #maproulette",
-                kind.Difficulty);
+            // The manifest may simply have been lost, or the challenge made by hand.
+            //
+            // Not created here: v3 is the only API that accepts our token, and it puts
+            // every new challenge into the owner's default project.
+            var challengeId = await MaprouletteApi.FindChallengeByNameAsync(system.MaprouletteProjectId, challengeName)
+                ?? throw new InvalidOperationException(
+                    $"{entries.Count} task(s) have no challenge to go to, and MapRoulette's API cannot create one in " +
+                    $"project {system.MaprouletteProjectId}. Create a challenge named exactly \"{challengeName}\" on " +
+                    $"maproulette.org, with the text of {kind.InstructionFile} as its instructions; the next run finds it by name.");
 
             record = new MaprouletteManifest.ChallengeRecord
             {
@@ -128,47 +138,80 @@ public static class MaprouletteSync
                 CreatedAtUtc = DateTime.UtcNow,
             };
             manifest.Challenges[kind.Key] = record;
-
-            if (existing != null)
-            {
-                Log.Information("Adopted existing challenge {Id} for {Name}", existing, challengeName);
-            }
+            Log.Information("Adopted existing challenge {Id} for {Name}", challengeId, challengeName);
         }
 
         var liveTasks = await MaprouletteApi.GetTasksAsync(record.ChallengeId);
 
         var (resolved, retired) = Evidence(kind.Key, liveTasks, osmKeys, gbfsKeys);
         var plan = ChallengeSyncPlan.Build(entries.Select(e => e.Key), liveTasks, resolved, retired);
-
-        if (plan.NewKeys.Count > 0)
+        if (plan.IsEmpty)
         {
-            var byKey = entries.ToDictionary(e => e.Key, e => e.Line, StringComparer.Ordinal);
-            var upload = plan.NewKeys
-                .Where(byKey.ContainsKey)
-                .Select(k => (Key: k, Line: byKey[k]))
-                .ToList();
-
-            await MaprouletteApi.AddTasksAsync(record.ChallengeId, upload);
-            foreach (var (key, _) in upload)
-            {
-                if (!record.TaskKeys.Contains(key)) record.TaskKeys.Add(key);
-            }
+            if (!DryRun) record.RefreshedAtUtc = DateTime.UtcNow;
+            return (0, 0);
         }
+
+        if (DryRun)
+        {
+            notes.Add($"{challengeName} (challenge {record.ChallengeId}): " +
+                      $"would create {plan.NewKeys.Count}, close {plan.Closures.Count}, keep {plan.Keep.Count} open");
+            notes.AddRange(plan.NewKeys.Select(k => $"  + {k}"));
+            notes.AddRange(plan.Closures.Select(c => $"  - {c.Key} (task {c.TaskId}): {c.Reason}"));
+            return (plan.NewKeys.Count, plan.Closures.Count);
+        }
+
+        var upload = BuildUpload(plan, entries);
+        var result = await MaprouletteApi.UploadTasksAsync(record.ChallengeId, upload);
 
         foreach (var closure in plan.Closures)
         {
-            await MaprouletteApi.SetTaskStatusAsync(closure.TaskId, closure.NewStatus);
             Log.Information("Closed task {TaskId} ({Key}) in {Challenge}: {Reason}",
                 closure.TaskId, closure.Key, record.Name, closure.Reason);
         }
 
+        var refusedKeys = result.Refused.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in plan.NewKeys.Where(k => !refusedKeys.Contains(k)))
+        {
+            if (!record.TaskKeys.Contains(key)) record.TaskKeys.Add(key);
+        }
         record.RefreshedAtUtc = DateTime.UtcNow;
 
-        var note = plan.IsEmpty
-            ? null
-            : $"{challengeName}: +{plan.NewKeys.Count} new, {plan.Closures.Count} closed";
+        notes.Add($"{challengeName}: +{result.Created} new, {result.Closed} closed");
+        failures.AddRange(result.Refused.Select(r => $"{kind.Key}: MapRoulette refused task {r.Key}: {r.Reason}"));
+        if (result.Closed > plan.Closures.Count || result.Reopened > 0)
+        {
+            failures.Add($"{kind.Key}: challenge {record.ChallengeId} changed more than planned - " +
+                         $"{result.Closed} closed instead of {plan.Closures.Count}, {result.Reopened} reopened");
+        }
 
-        return (plan.NewKeys.Count, plan.Closures.Count, note);
+        return (result.Created, result.Closed);
+    }
+
+    /// <summary>
+    /// The complete set of tasks that should be open afterwards: the kept ones exactly
+    /// as MapRoulette stores them, then the new ones.
+    /// </summary>
+    internal static List<MaprouletteApi.UploadTask> BuildUpload(
+        ChallengeSyncPlan.Plan plan,
+        IEnumerable<(string Key, string Line)> entries)
+    {
+        var upload = new List<MaprouletteApi.UploadTask>();
+        foreach (var task in plan.Keep)
+        {
+            var feature = task.Feature ?? throw new InvalidOperationException(
+                $"Task {task.Id} ({task.Name}) cannot be sent back as it is stored, and leaving it out would close it.");
+            upload.Add(new MaprouletteApi.UploadTask(task.Name, feature, IsNew: false));
+        }
+
+        var lines = entries.ToDictionary(e => e.Key, e => e.Line, StringComparer.Ordinal);
+        foreach (var key in plan.NewKeys)
+        {
+            var feature = MaprouletteApi.ToFeature(lines[key], key) ?? throw new InvalidOperationException(
+                $"The comparison file's entry for {key} is not one feature with a geometry.");
+            upload.Add(new MaprouletteApi.UploadTask(key, feature, IsNew: true));
+        }
+
+        return upload;
     }
 
     /// <summary>
@@ -213,25 +256,6 @@ public static class MaprouletteSync
         }
 
         return (resolved, retired);
-    }
-
-    private static async Task<string> ReadInstructionAsync(string systemName, ChallengeKind kind)
-    {
-        if (!FileManager.SystemFileExists(systemName, kind.InstructionFile))
-        {
-            throw new FileNotFoundException(
-                $"Instruction file missing: {FileManager.GetSystemFilePath(systemName, kind.InstructionFile)}. " +
-                $"Cannot create the {kind.Key} challenge without it.");
-        }
-
-        var instruction = await FileManager.ReadSystemTextFileAsync(systemName, kind.InstructionFile);
-        if (string.IsNullOrWhiteSpace(instruction))
-        {
-            throw new InvalidOperationException(
-                $"Instruction file is empty: {FileManager.GetSystemFilePath(systemName, kind.InstructionFile)}.");
-        }
-
-        return instruction;
     }
 
     internal static List<(string Key, string Line)> ReadEntries(string path) =>

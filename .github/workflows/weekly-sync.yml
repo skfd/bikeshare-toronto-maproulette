@@ -8,7 +8,9 @@ name: Weekly sync
 # reversible or additive, and the JOSM half of the work (the .osc uploads) is
 # left for a human, described in the issue it opens.
 #
-# Requires the MAPROULETTE_API_KEY repository secret.
+# Requires the MAPROULETTE_API_KEY repository secret: a MapRoulette access token
+# (mrt_...) with the challenges:write scope. A system that fails makes the run red;
+# the steps after the sync still run, so the digest says what failed.
 
 on:
   schedule:
@@ -132,7 +134,8 @@ jobs:
 
       - name: Push the new baseline
         if: always()
-        run: git push || echo "nothing to push"
+        # With nothing to push this succeeds; a push that fails must fail the run.
+        run: git push
 
       - name: File the digest
         if: always()

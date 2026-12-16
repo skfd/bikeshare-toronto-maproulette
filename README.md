@@ -66,7 +66,8 @@ operator checklist, kept after the console scrolls away.
 
 `.github/workflows/weekly-sync.yml` runs every system weekly (Wednesday 11:00 UTC),
 refreshes the challenges, commits the new baseline and opens an issue with the
-combined checklist. It needs the `MAPROULETTE_API_KEY` repository secret. Trigger
+combined checklist. It needs the `MAPROULETTE_API_KEY` repository secret. If anything
+fails to sync the run ends red, and the issue says what failed. Trigger
 it by hand from the Actions tab, optionally unticking *Create and close MapRoulette
 tasks* for a side-effect-free fetch-and-diff.
 
@@ -90,38 +91,53 @@ place rather than creating a new one, which is what makes running on a schedule 
 |---|---|
 | Nobody works the tasks | They stay open. The next run adds only genuinely new stations — no duplicate challenge, no duplicate tasks. |
 | Somebody fixes a few | Those stations are in OSM now and drop out of the comparison; their tasks are already marked Fixed. Nothing to do. |
-| Fixed in OSM without touching MapRoulette | The next run sees the station in the OSM fetch and closes the task as *Already Fixed*. |
-| Station disappears from GBFS | The task is closed as *Deleted* — it no longer describes anything real. |
+| Fixed in OSM without touching MapRoulette | The next run sees the station in the OSM fetch and closes the task. |
+| Station disappears from GBFS | The task is closed — it no longer describes anything real. |
 | Mapper marked it *Not an Issue* / *Too Difficult* | Never touched. Only `created` and `skipped` tasks are ever modified. |
 
-Two rules make this safe to run unattended:
+Three rules make this safe to run unattended:
 
 - **Tasks are only closed on primary evidence** from that run's fetches — the
   station appearing in OSM, or leaving the GBFS feed. Never because it merely fell
   out of the comparison file, which a threshold change or a partial Overpass
   response can cause on its own.
+- **An upload carries every task that should stay open.** MapRoulette's v3 API has
+  no "add" or "close": a PUT replaces the whole set, closing open tasks it leaves
+  out and reopening closed ones it includes. If the tool cannot read the complete
+  current list, it uploads nothing.
 - **A fetch that looks truncated aborts the run** before anything is closed. If
   the OSM query returns nothing, or under half the stations seen last time, the run
   fails loudly instead of closing every open task.
 
 ## Required To Create Tasks
-Set `MAPROULETTE_API_KEY` before running. Pick whichever matches your shell:
+MapRoulette removed API keys in autumn 2026. Create an **access token** in your
+maproulette.org settings with the `challenges:write` scope; it starts with `mrt_`
+and is shown once. A token unused for 90 days stops working.
+
+To see what a sync would create and close, without a token and without changing
+anything on MapRoulette: `dotnet run -- all --dry-run`.
+
+The API cannot yet create a challenge in a chosen project. When a system needs one
+it does not have, the run fails and names the challenge to create by hand; the next
+run finds it by that name.
+
+Set `MAPROULETTE_API_KEY` to the token before running. Pick whichever matches your shell:
 
 ```bash
 # Git Bash / WSL / macOS / Linux (current shell only)
-export MAPROULETTE_API_KEY="<your key>"
+export MAPROULETTE_API_KEY="<your token>"
 
 # PowerShell (current shell only)
-$env:MAPROULETTE_API_KEY = "<your key>"
+$env:MAPROULETTE_API_KEY = "<your token>"
 
 # PowerShell (persistent, user-level)
-[Environment]::SetEnvironmentVariable("MAPROULETTE_API_KEY", "<your key>", "User")
+[Environment]::SetEnvironmentVariable("MAPROULETTE_API_KEY", "<your token>", "User")
 
 # cmd.exe (current shell only)
-set MAPROULETTE_API_KEY=<your key>
+set MAPROULETTE_API_KEY=<your token>
 
 # cmd.exe (persistent, user-level)
-setx MAPROULETTE_API_KEY "<your key>"
+setx MAPROULETTE_API_KEY "<your token>"
 ```
 
 Verify it's set:

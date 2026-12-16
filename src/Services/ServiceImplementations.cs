@@ -50,9 +50,11 @@ public class GitReaderService : IGitReader
 
 public class MaprouletteService : IMaprouletteService
 {
-    public Task<bool> ValidateProjectAsync(int projectId) => MaprouletteTaskCreator.ValidateProjectAsync(projectId);
-    public Task CreateTasksAsync(int projectId, DateTime lastSyncDate, string systemName, bool isNewSystem) => MaprouletteTaskCreator.CreateTasksAsync(projectId, lastSyncDate, systemName, isNewSystem);
-    public Task CreateDuplicateTasksAsync(int projectId, string systemName) => MaprouletteTaskCreator.CreateDuplicateTasksAsync(projectId, systemName);
+    public async Task<bool> ValidateProjectAsync(int projectId)
+    {
+        if (!MaprouletteSync.DryRun) await MaprouletteApi.CheckTokenAsync();
+        return await MaprouletteApi.ValidateProjectAsync(projectId);
+    }
 }
 
 public class SystemSetupService : ISystemSetupService

@@ -77,8 +77,6 @@ public class BikeShareFlowsTests
 
         var maproulette = new Mock<IMaprouletteService>();
         maproulette.Setup(m => m.ValidateProjectAsync(system.MaprouletteProjectId)).ReturnsAsync(true);
-        maproulette.Setup(m => m.CreateTasksAsync(It.IsAny<int>(), It.IsAny<DateTime>(), system.Name, It.IsAny<bool>()))
-            .Throws(new Exception("Should not be called when user declines"));
 
         var setupSvc = new Mock<ISystemSetupService>();
         setupSvc.Setup(s => s.ValidateSystem(system.Name, false)).Returns(new SystemValidationResult{ SystemName=system.Name, IsValid=true });
@@ -96,7 +94,6 @@ public class BikeShareFlowsTests
 
         geoWriter.Verify();
         osmFetcher.Verify(o => o.FetchOsmStationsAsync(system.Name, system.City), Times.Once);
-        maproulette.Verify(m => m.CreateTasksAsync(It.IsAny<int>(), It.IsAny<DateTime>(), system.Name, It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
@@ -116,6 +113,8 @@ public class BikeShareFlowsTests
         git.Setup(g => g.GetLastCommittedVersion(It.IsAny<string>())).Throws(new FileNotFoundException("not found in git repository"));
 
         var comparer = new Mock<IComparerService>();
+        comparer.Setup(c => c.Compare(It.IsAny<List<GeoPoint>>(), It.IsAny<List<GeoPoint>>(), 30))
+            .Returns((new List<GeoPoint>(), new List<GeoPoint>(), new List<GeoPoint>(), new List<(GeoPoint current, GeoPoint old)>()));
 
         var geoWriter = new Mock<IGeoJsonWriter>();
         geoWriter.Setup(w => w.WriteMainAsync(currentPoints, system.Name)).Returns(Task.CompletedTask);
@@ -157,7 +156,7 @@ public class BikeShareFlowsTests
     }
 
     [Test]
-    public async Task RunSystemFlow_ProjectValidationFails_TasksNotCreated()
+    public async Task RunSystemFlow_ProjectValidationFails_AbortsAndThrows()
     {
         using var _env = SetApiKey("test-key");
         var system = new BikeShareSystem { Id=3, Name="ValFail", City="CityZ", GbfsApi="https://example", GbfsSystemId="valfail_sys", MaprouletteProjectId=999 };
@@ -195,8 +194,6 @@ public class BikeShareFlowsTests
 
         var maproulette = new Mock<IMaprouletteService>();
         maproulette.Setup(m => m.ValidateProjectAsync(system.MaprouletteProjectId)).ReturnsAsync(false); // validation fails
-        maproulette.Setup(m => m.CreateTasksAsync(It.IsAny<int>(), It.IsAny<DateTime>(), system.Name, It.IsAny<bool>()))
-            .Throws(new Exception("Should not create tasks on validation failure"));
 
         var setupSvc = new Mock<ISystemSetupService>();
         setupSvc.Setup(s => s.ValidateSystem(system.Name, false)).Returns(new SystemValidationResult{ SystemName=system.Name, IsValid=true });
@@ -210,9 +207,9 @@ public class BikeShareFlowsTests
     prompt.Setup(p => p.ReadConfirmation(It.IsAny<string>(), 'n')).Returns('n'); // decline task creation
 
         var flows = new BikeShareFlows(fetcher.Object, osmFetcher.Object, geoWriter.Object, comparer.Object, git.Object, maproulette.Object, setupSvc.Object, paths.Object, prompt.Object, loader.Object, osmChangeWriter.Object);
-        await flows.RunSystemFlow(system.Id);
+        // The exception is what makes the process exit non-zero.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => flows.RunSystemFlow(system.Id));
         // Validation failure aborts the run — no fetch, no writes, no task creation
-        maproulette.Verify(m => m.CreateTasksAsync(It.IsAny<int>(), It.IsAny<DateTime>(), system.Name, It.IsAny<bool>()), Times.Never);
         geoWriter.Verify(w => w.WriteMainAsync(It.IsAny<List<GeoPoint>>(), It.IsAny<string>()), Times.Never);
         fetcher.Verify(f => f.FetchStationsAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }

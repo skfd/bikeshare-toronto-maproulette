@@ -77,7 +77,7 @@ Automate synchronization between official bike share (GBFS) station data and wha
 | `GeoJsonGenerator.cs` | GeoJSON & diff file creation (including error reports) |
 | `BikeShareComparer.cs` | Spatial + attribute comparison logic |
 | `GitDiffToGeojson.cs` / `GitFunctions.cs` | Git history access for previous snapshot |
-| `MaprouletteTaskCreator.cs` | Challenge/task creation & validation |
+| `MaprouletteApi.cs` / `MaprouletteSync.cs` / `ChallengeSyncPlan.cs` | MapRoulette calls; per-challenge sync; the rules for what to create, close and keep |
 | `SystemSetupHelper.cs` | First-run + instruction file scaffolding |
 | `OsmFileFunctions.cs` | Helper for rename change file generation |
 
@@ -88,7 +88,7 @@ All outputs live under `data_results/<SYSTEM_NAME>/`.
 ## Prerequisites
 * .NET 8 SDK
 * Git (for diff & last commit date detection)
-* Maproulette API key (optional, for task creation)
+* Maproulette access token (optional, for task creation)
 * Overpass API reachable (default public endpoint used)
 
 ---
@@ -290,7 +290,7 @@ You will be prompted interactively after a run to confirm task creation. Decline
 
 Environment:
 ```bash
-export MAPROULETTE_API_KEY=xxxxxxxxxxxxxxxx
+export MAPROULETTE_API_KEY=mrt_xxxxxxxxxxxx
 ```
 
 ---
@@ -301,7 +301,7 @@ export MAPROULETTE_API_KEY=xxxxxxxxxxxxxxxx
 | No systems listed | Check JSON syntax / run `dotnet run -- list` |
 | Empty diff files | No changes vs last committed snapshot |
 | OSM comparison empty | Overpass query might be too restrictive; inspect `stations.overpass` |
-| Task creation failed | Verify `MAPROULETTE_API_KEY` and project permissions |
+| Task creation failed | The run's error names the cause; `MAPROULETTE_API_KEY` must be an access token (`mrt_...`) with `challenges:write` |
 | GBFS fetch error | Open URL in browser, confirm valid JSON + CORS not blocking |
 
 Verbose diagnostics are in `logs/`.

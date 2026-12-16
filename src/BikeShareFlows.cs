@@ -45,6 +45,10 @@ public class BikeShareFlows
         _osmChangeWriter = osmChangeWriter;
     }
 
+    /// <summary>
+    /// Sync one system. Throws if anything that should have happened did not: the caller
+    /// turns that into the exit code, and a scheduled run has no other way to say so.
+    /// </summary>
     public async Task RunSystemFlow(int systemId)
     {
         using var operationTimer = Log.Logger.TimedOperation($"RunSystemFlow-{systemId}");
@@ -58,16 +62,41 @@ public class BikeShareFlows
         {
             Log.Error(ex, "Configuration file missing or invalid. SystemId: {SystemId}", systemId);
             ConsoleUI.PrintError($"Configuration file missing or invalid (system id {systemId}): {ex.Message}");
-            return;
+            throw;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Failed loading system configuration. SystemId: {SystemId}", systemId);
             ConsoleUI.PrintError($"Failed loading system configuration for id {systemId}: {ex.Message}");
-            return;
+            throw;
         }
 
         ConsoleUI.PrintHeader($"Sync: {system.Name} ({system.City})");
+
+        try
+        {
+            await RunLoadedSystemAsync(system);
+        }
+        catch (SyncFailedException ex)
+        {
+            // The checklist report is already on disk, with this failure in it.
+            Log.Error(ex, "Sync failed for {Name}", system.Name);
+            ConsoleUI.PrintError($"Sync failed for {system.Name}: {ex.Message}");
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.Fatal(ex, "Fatal error during run for {Name}", system.Name);
+            ConsoleUI.PrintError($"Fatal error during run for {system.Name}: {ex.Message}");
+            RunReport.Write(new RunReport.Result(
+                system.Name, system.City, DateTime.UtcNow, Succeeded: false, ex.Message,
+                new Dictionary<string, int>(), Array.Empty<string>()));
+            throw;
+        }
+    }
+
+    private async Task RunLoadedSystemAsync(BikeShareSystem system)
+    {
 
         var systemLogger = Log.Logger.ForBikeShareSystem(system.Name, system.Id);
         systemLogger.Information("Starting comparison run. City: {City}, MaprouletteProject: {ProjectId}",
@@ -78,38 +107,17 @@ public class BikeShareFlows
         var projectValidForTasks = false;
         if (system.MaprouletteProjectId > 0)
         {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MAPROULETTE_API_KEY")))
-            {
-                systemLogger.Error("MAPROULETTE_API_KEY environment variable is not set. Aborting.");
-                ConsoleUI.PrintError("MAPROULETTE_API_KEY environment variable is not set.");
-                ConsoleUI.PrintAction("Set MAPROULETTE_API_KEY before running, or set MaprouletteProjectId to 0 in bikeshare_systems.json to skip task creation.");
-                return;
-            }
-
             ConsoleUI.PrintStep($"Validating MapRoulette project {system.MaprouletteProjectId}");
             systemLogger.Information("Validating Maproulette project. ProjectId: {ProjectId}", system.MaprouletteProjectId);
-            try
+            if (!await _maproulette.ValidateProjectAsync(system.MaprouletteProjectId))
             {
-                var projectValid = await _maproulette.ValidateProjectAsync(system.MaprouletteProjectId);
-                if (!projectValid)
-                {
-                    systemLogger.Error("Maproulette project validation failed. ProjectId: {ProjectId}. Aborting.",
-                        system.MaprouletteProjectId);
-                    ConsoleUI.PrintError($"MapRoulette project {system.MaprouletteProjectId} validation failed. Aborting.");
-                    return;
-                }
-                systemLogger.Information("Maproulette project validated successfully. ProjectId: {ProjectId}",
-                    system.MaprouletteProjectId);
-                ConsoleUI.PrintSuccess($"MapRoulette project {system.MaprouletteProjectId} validated.");
-                projectValidForTasks = true;
+                throw new InvalidOperationException(
+                    $"MapRoulette project {system.MaprouletteProjectId} validation failed.");
             }
-            catch (Exception ex)
-            {
-                systemLogger.Error(ex, "Maproulette project validation error. ProjectId: {ProjectId}. Aborting.",
-                    system.MaprouletteProjectId);
-                ConsoleUI.PrintError($"MapRoulette project validation error: {ex.Message}");
-                return;
-            }
+            systemLogger.Information("Maproulette project validated successfully. ProjectId: {ProjectId}",
+                system.MaprouletteProjectId);
+            ConsoleUI.PrintSuccess($"MapRoulette project {system.MaprouletteProjectId} validated.");
+            projectValidForTasks = true;
         }
         else
         {
@@ -125,15 +133,7 @@ public class BikeShareFlows
             ConsoleUI.PrintWarning($"System setup incomplete ({validationResult.ErrorMessage}); will auto-create missing files.");
         }
 
-        try
-        {
-            await RunBikeShareLocationComparison(system, projectValidForTasks);
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Fatal error during run for {Name}", system.Name);
-            ConsoleUI.PrintError($"Fatal error during run for {system.Name}: {ex.Message}");
-        }
+        await RunBikeShareLocationComparison(system, projectValidForTasks);
     }
 
     public async Task ValidateSystemAsync(int systemId)
@@ -272,10 +272,6 @@ public class BikeShareFlows
         await _geoWriter.WriteMainAsync(locationsList, system.Name);
         await CompareAndGenerateDiffFiles(locationsList, system, isNewSystem, summary);
         var osmPoints = await CompareWithOSMData(locationsList, system, summary);
-        if (osmPoints == null)
-        {
-            return;
-        }
 
         var duplicatesFile = _paths.GetSystemFullPath(system.Name, "bikeshare_osm_duplicates.geojson");
         summary.DuplicatesFileExists = File.Exists(duplicatesFile);
@@ -304,12 +300,14 @@ public class BikeShareFlows
             Log.Error("Refusing to sync MapRoulette challenges for {Name}: {Reason}", system.Name, abortReason);
             ConsoleUI.PrintError($"Refusing to sync MapRoulette challenges for {system.Name}: {abortReason}.");
             ConsoleUI.PrintAction("Re-run once the data source is healthy. No tasks were created or closed.");
-            PrintOperatorChecklist(system, summary);
-            throw new InvalidOperationException($"Fetch sanity check failed for {system.Name}: {abortReason}");
+            var error = $"Fetch sanity check failed: {abortReason}";
+            PrintOperatorChecklist(system, summary, error);
+            throw new SyncFailedException(error);
         }
 
-        var confirm = _prompt.ReadConfirmation($"Sync MapRoulette challenges for {system.Name}?", 'n');
-        if (confirm.ToString().ToLower() != "y")
+        // A dry run changes nothing, so there is nothing to confirm.
+        if (!MaprouletteSync.DryRun &&
+            char.ToLowerInvariant(_prompt.ReadConfirmation($"Sync MapRoulette challenges for {system.Name}?", 'n')) != 'y')
         {
             Log.Information("User declined challenge sync.");
             ConsoleUI.PrintInfo("Challenge sync skipped.");
@@ -317,6 +315,7 @@ public class BikeShareFlows
             return;
         }
 
+        MaprouletteSync.SyncOutcome outcome;
         try
         {
             _systemSetup.ValidateInstructionFiles(system.Name);
@@ -339,9 +338,9 @@ public class BikeShareFlows
                 .Select(p => p.id)
                 .ToHashSet(StringComparer.Ordinal);
 
-            var outcome = await MaprouletteSync.RefreshAsync(system, osmKeys, gbfsKeys, isNewSystem);
-            summary.NewLocationTasksCreated = outcome.Created > 0;
-            summary.DuplicateTasksCreated = outcome.Created > 0 && summary.DuplicatesFileExists;
+            outcome = await MaprouletteSync.RefreshAsync(system, osmKeys, gbfsKeys, isNewSystem);
+            summary.NewLocationTasksCreated = outcome.Created > 0 && !MaprouletteSync.DryRun;
+            summary.DuplicateTasksCreated = summary.NewLocationTasksCreated && summary.DuplicatesFileExists;
             summary.TasksClosed = outcome.Closed;
 
             foreach (var note in outcome.Notes)
@@ -349,26 +348,41 @@ public class BikeShareFlows
                 ConsoleUI.PrintInfo(note);
             }
 
-            ConsoleUI.PrintSuccess($"Challenges synced: {outcome.Created} task(s) created, {outcome.Closed} closed.");
-
-            // Remember the healthy OSM count so the next run can spot a bad fetch.
-            var saved = MaprouletteManifest.Load(system.Name);
-            saved.LastOsmCount = osmPoints.Count;
-            saved.Save(system.Name);
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("instruction files"))
-        {
-            Log.Error(ex, "Instruction file issue prevented challenge sync for {Name}", system.Name);
-            ConsoleUI.PrintError($"Instruction file issue prevented challenge sync: {ex.Message}");
-            throw;
+            if (MaprouletteSync.DryRun)
+            {
+                ConsoleUI.PrintInfo($"Dry run: {outcome.Created} task(s) would be created, {outcome.Closed} closed. Nothing was changed.");
+            }
+            else
+            {
+                // Remember the healthy OSM count so the next run can spot a bad fetch.
+                var saved = MaprouletteManifest.Load(system.Name);
+                saved.LastOsmCount = osmPoints.Count;
+                saved.Save(system.Name);
+            }
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Error syncing Maproulette challenges for {Name}", system.Name);
-            ConsoleUI.PrintError($"Error syncing MapRoulette challenges for {system.Name}: {ex.Message}");
-            throw;
+            var error = $"MapRoulette sync failed: {ex.Message}";
+            PrintOperatorChecklist(system, summary, error);
+            throw new SyncFailedException(error, ex);
         }
 
+        if (outcome.Failures.Count > 0)
+        {
+            foreach (var failure in outcome.Failures)
+            {
+                ConsoleUI.PrintError(failure);
+            }
+            var error = "MapRoulette sync incomplete: " + string.Join(" | ", outcome.Failures);
+            PrintOperatorChecklist(system, summary, error);
+            throw new SyncFailedException(error);
+        }
+
+        if (!MaprouletteSync.DryRun)
+        {
+            ConsoleUI.PrintSuccess($"Challenges synced: {outcome.Created} task(s) created, {outcome.Closed} closed.");
+        }
         PrintOperatorChecklist(system, summary);
     }
 
@@ -427,11 +441,10 @@ public class BikeShareFlows
     }
 
     /// <summary>
-    /// Runs the OSM comparison. Returns the fetched OSM stations, or null if the
-    /// fetch failed. The caller needs the stations themselves, not just a flag:
+    /// Runs the OSM comparison and returns the fetched OSM stations. The caller needs the stations themselves, not just a flag:
     /// closing a MapRoulette task is only allowed on evidence from this fetch.
     /// </summary>
-    private async Task<List<GeoPoint>?> CompareWithOSMData(List<GeoPoint> bikeshareApiPoints, BikeShareSystem system, FlowSummary summary)
+    private async Task<List<GeoPoint>> CompareWithOSMData(List<GeoPoint> bikeshareApiPoints, BikeShareSystem system, FlowSummary summary)
     {
         ConsoleUI.PrintStep($"Fetching OSM stations for {system.Name}");
         Log.Information("Fetching OSM stations for {Name}", system.Name);
@@ -447,7 +460,7 @@ public class BikeShareFlows
                 system.Name, system.Id);
             ConsoleUI.PrintError($"OSM API fetch failed for {system.Name}: {ex.Message}");
             ConsoleUI.PrintAction($"bikeshare.geojson has already been overwritten. Run: dotnet run -- reset {system.Id}");
-            return null;
+            throw;
         }
         Log.Information("Fetched {Count} OSM stations for {Name}", osmPoints.Count, system.Name);
         ConsoleUI.PrintSuccess($"Fetched {osmPoints.Count} OSM stations.");
@@ -596,7 +609,8 @@ public class BikeShareFlows
         return osmPoints;
     }
 
-    private static void PrintOperatorChecklist(BikeShareSystem system, FlowSummary summary)
+    /// <param name="error">What went wrong, if anything; the report then says FAILED.</param>
+    private static void PrintOperatorChecklist(BikeShareSystem system, FlowSummary summary, string? error = null)
     {
         var items = new List<string>();
 
@@ -672,8 +686,8 @@ public class BikeShareFlows
             System: system.Name,
             City: system.City,
             RanAtUtc: DateTime.UtcNow,
-            Succeeded: true,
-            Error: null,
+            Succeeded: error == null,
+            Error: error,
             Counts: new Dictionary<string, int>
             {
                 ["Added vs last baseline"] = summary.GbfsAddedVsGit,
@@ -690,6 +704,9 @@ public class BikeShareFlows
             },
             Checklist: items));
     }
+
+    /// <summary>A failed sync whose report has already been written.</summary>
+    private sealed class SyncFailedException(string message, Exception? inner = null) : Exception(message, inner);
 
     private sealed class FlowSummary
     {

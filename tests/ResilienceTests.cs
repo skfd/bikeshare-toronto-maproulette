@@ -47,13 +47,13 @@ public class ResilienceTests
     }
 
     [Test]
-    public void MissingMaprouletteApiKey_Throws()
+    public async Task MissingMaprouletteApiKey_Throws()
     {
         var prev = Environment.GetEnvironmentVariable("MAPROULETTE_API_KEY");
         Environment.SetEnvironmentVariable("MAPROULETTE_API_KEY", null);
         try
         {
-            Assert.ThrowsAsync<InvalidOperationException>((Func<Task>)(async () => await prepareBikeParking.MaprouletteTaskCreator.ValidateProjectAsync(1)));
+            await Assert.ThrowsAsync<InvalidOperationException>((Func<Task>)(async () => await prepareBikeParking.MaprouletteApi.CheckTokenAsync()));
         }
         finally
         {

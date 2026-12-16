@@ -34,8 +34,6 @@ public interface IGitReader
 public interface IMaprouletteService
 {
     Task<bool> ValidateProjectAsync(int projectId);
-    Task CreateTasksAsync(int projectId, DateTime lastSyncDate, string systemName, bool isNewSystem);
-    Task CreateDuplicateTasksAsync(int projectId, string systemName);
 }
 
 public interface ISystemSetupService

@@ -54,7 +54,7 @@ Implement tests incrementally. Focus first on core deterministic logic (Comparer
 - [x] Diff extraction: added / removed lines parsed correctly
 - [ ] Git missing (simulate by PATH manipulation / skip if brittle) returns controlled error
 
-## 7. MaprouletteTaskCreator (wrapped)
+## 7. MaprouletteTaskCreator (removed; see MaprouletteSyncTests)
 (Mock HttpClient)
 - [x] Project validation success path
 - [x] Project validation 404 -> ArgumentException

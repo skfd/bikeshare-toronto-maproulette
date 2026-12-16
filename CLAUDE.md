@@ -79,6 +79,7 @@ dotnet run -- list           # List configured systems
 dotnet run -- <system-id>    # Run for specific system
 dotnet run -- <system-id> -v # Run with verbose output
 dotnet run -- <system-id> -q # Run with quiet output
+dotnet run -- all --dry-run  # List the tasks a sync would create/close; no token, no writes
 dotnet run -- test-project <system-id>  # Test MapRoulette connection
 
 # Clean build artifacts
@@ -86,7 +87,7 @@ dotnet clean
 ```
 
 ## Environment Variables
-- `MAPROULETTE_API_KEY`: Required for creating MapRoulette challenges
+- `MAPROULETTE_API_KEY`: a MapRoulette access token (`mrt_...`, scope `challenges:write`), required for syncing challenges. Old API keys no longer work
 - `OVERPASS_API_URL`: Optional comma-separated list of Overpass endpoints in priority order. Defaults to overpass-api.de + public mirrors. Requests retry each endpoint with exponential backoff before failing over to the next.
 
 ## Configuration Files
@@ -142,6 +143,9 @@ The GBFS↔OSM join key is `ref` (see memory: `ref:gbfs` is validation-only). Wh
 - **`review-ref`** — an OSM element that *does* carry a `ref`, but the GBFS station with that id is more than `ref_conflict_threshold_meters` away (a stale/recycled id). We don't auto-edit it (changing a `ref` risks creating a duplicate; the right id is often a chain the operator must untangle). It's surfaced in `bikeshare_ref_conflicts.geojson` (with a best-effort "likely ref" when its name matches a nearby station), and its id is **dropped from `bikeshare_moved_in_osm.geojson`** so the bogus "move" disappears.
 
 Ambiguous cases (a no-ref node matching multiple stations, or multiple no-ref nodes matching one station) are logged and skipped — never auto-edited. Both `.osc` and `.geojson` outputs are removed when there are no conflicts, so a stale file is never left behind. Name matching is case/whitespace-insensitive and normalizes curly apostrophes, but is otherwise strict (no token-set fuzzing) to keep auto-generated edits safe; a `station_name_prefix` will simply suppress detection rather than risk a wrong match.
+
+## MapRoulette API
+Writes go to v3 with the token, reads to v2 without it (v3 cannot list tasks yet; v2 does not accept tokens). `PUT /api/v3/challenges/:id/tasks` **replaces the whole task set**: an open task left out is closed, a closed task included is reopened. So `ChallengeSyncPlan` returns the tasks to keep as well as the new ones, kept tasks are sent back exactly as MapRoulette stores them, and a task list that does not match v3's count uploads nothing. A refused new task is dropped and reported; a refused existing one fails that challenge. Any failure makes `RunSystemFlow` throw, and so the process exit non-zero.
 
 ## Testing Strategy
 - Unit tests for all core services

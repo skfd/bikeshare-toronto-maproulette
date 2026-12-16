@@ -1,6 +1,5 @@
 using NUnit.Framework;
 using System.Linq;
-using System.Text.Json;
 
 namespace prepareBikeParking.Tests;
 
@@ -64,39 +63,21 @@ public class MaprouletteIdentityTests
     }
 
     [Test]
-    public void UploadStampsTheStableKeyOntoTheFeature()
+    public void UploadedFeatureIsIdentifiedByTheStableKey()
     {
-        var body = MaprouletteApi.WithStableId(Line("\"address\":\"7042\""), "7042");
+        var feature = MaprouletteApi.ToFeature(Line("\"address\":\"7042\",\"name\":\"Bay St\""), "7042")!;
 
-        var id = JsonDocument.Parse(body).RootElement
-            .GetProperty("features")[0]
-            .GetProperty("properties")
-            .GetProperty("@id").GetString();
-
-        Assert.That(id, Is.EqualTo("7042"), "MapRoulette names the task after @id");
+        Assert.That((string?)feature["type"], Is.EqualTo("Feature"), "v3 rejects a FeatureCollection");
+        Assert.That((string?)feature["id"], Is.EqualTo("7042"), "v3 matches tasks by the feature id");
+        Assert.That((string?)feature["properties"]!["@id"], Is.EqualTo("7042"));
+        Assert.That((string?)feature["properties"]!["name"], Is.EqualTo("Bay St"));
+        Assert.That((string?)feature["properties"]!["address"], Is.EqualTo("7042"));
+        Assert.That(feature["geometry"]!["coordinates"]!.ToJsonString(), Is.EqualTo("[-79.4,43.65]"));
     }
 
     [Test]
-    public void UploadPreservesTheOriginalProperties()
+    public void OnlyACollectionOfOneFeatureCanBeUploaded()
     {
-        var body = MaprouletteApi.WithStableId(Line("\"address\":\"7042\",\"name\":\"Bay St\""), "7042");
-        var props = JsonDocument.Parse(body).RootElement
-            .GetProperty("features")[0].GetProperty("properties");
-
-        Assert.That(props.GetProperty("name").GetString(), Is.EqualTo("Bay St"));
-        Assert.That(props.GetProperty("address").GetString(), Is.EqualTo("7042"));
-    }
-
-    [Test]
-    public void RecordSeparatorIsNotPartOfTheUploadedBody()
-    {
-        // addTasks rejects anything that is not a single JSON value, so the
-        // record separator our files are delimited with has to come off first.
-        var separated = Rs + Line("\"address\":\"7042\"");
-        var body = MaprouletteApi.WithStableId(separated.TrimStart(Rs[0]), "7042");
-
-        Assert.That(body[0], Is.EqualTo('{'), "body must start with the JSON object");
-        Assert.That(body.IndexOf(Rs[0]), Is.EqualTo(-1), "no record separator anywhere in the body");
-        Assert.That(JsonDocument.Parse(body), Is.Not.Null);
+        Assert.That(MaprouletteApi.ToFeature("{\"type\":\"FeatureCollection\",\"features\":[]}", "x"), Is.Null);
     }
 }

@@ -14,15 +14,24 @@ namespace prepareBikeParking;
 ///     that would quietly discard real work.
 ///   * Only tasks still in created/skipped are touched. Fixed, false positive and
 ///     too hard are a mapper's judgment and always win.
-///   * Tasks we already have are never re-uploaded.
+///   * A task we already have is never uploaded as new. That includes closed ones:
+///     MapRoulette reopens a closed task whose key is uploaded again.
 /// </summary>
 public static class ChallengeSyncPlan
 {
-    public sealed record TaskChange(long TaskId, string Key, int NewStatus, string Reason);
+    public sealed record TaskChange(long TaskId, string Key, string Reason);
 
+    public const string ReasonResolved = "already done in the current OSM data";
+    public const string ReasonRetired = "no longer matches the GBFS feed";
+
+    /// <param name="Keep">
+    /// Open tasks that stay open. An upload closes every open task it leaves out, so
+    /// these have to be sent again, including those missing from this run's comparison.
+    /// </param>
     public sealed record Plan(
         IReadOnlyList<string> NewKeys,
-        IReadOnlyList<TaskChange> Closures)
+        IReadOnlyList<TaskChange> Closures,
+        IReadOnlyList<MaprouletteApi.TaskInfo> Keep)
     {
         public bool IsEmpty => NewKeys.Count == 0 && Closures.Count == 0;
     }
@@ -34,11 +43,11 @@ public static class ChallengeSyncPlan
     /// <param name="liveTasks">Tasks MapRoulette currently holds for the challenge.</param>
     /// <param name="resolvedKeys">
     /// Keys with primary evidence that the work is done (e.g. the station now appears
-    /// in the OSM fetch). These close as Already Fixed.
+    /// in the OSM fetch).
     /// </param>
     /// <param name="retiredKeys">
     /// Keys whose subject has left the source data entirely (e.g. the station is gone
-    /// from GBFS), so the task no longer describes anything real. These close as Deleted.
+    /// from GBFS), so the task no longer describes anything real.
     /// </param>
     public static Plan Build(
         IEnumerable<string> desiredKeys,
@@ -47,34 +56,37 @@ public static class ChallengeSyncPlan
         IReadOnlySet<string> retiredKeys)
     {
         var live = liveTasks.ToList();
-        var liveKeys = new HashSet<string>(live.Select(t => t.Name), StringComparer.Ordinal);
+        // MapRoulette compares keys ignoring case.
+        var liveKeys = new HashSet<string>(live.Select(t => t.Name), StringComparer.OrdinalIgnoreCase);
 
         // Anything MapRoulette already has a task for is not new, whatever its status:
         // re-uploading a station someone already marked Fixed would resurrect the work.
         var newKeys = desiredKeys
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(k => !liveKeys.Contains(k))
             .ToList();
 
         var closures = new List<TaskChange>();
+        var keep = new List<MaprouletteApi.TaskInfo>();
         foreach (var task in live)
         {
             if (!MaprouletteApi.RefreshableStatuses.Contains(task.Status)) continue;
-            if (IsPositionKey(task.Name)) continue;
 
-            if (resolvedKeys.Contains(task.Name))
+            if (!IsPositionKey(task.Name) && resolvedKeys.Contains(task.Name))
             {
-                closures.Add(new TaskChange(task.Id, task.Name, MaprouletteApi.StatusAlreadyFixed,
-                    "present in the current OSM data"));
+                closures.Add(new TaskChange(task.Id, task.Name, ReasonResolved));
             }
-            else if (retiredKeys.Contains(task.Name))
+            else if (!IsPositionKey(task.Name) && retiredKeys.Contains(task.Name))
             {
-                closures.Add(new TaskChange(task.Id, task.Name, MaprouletteApi.StatusDeleted,
-                    "no longer in the GBFS feed"));
+                closures.Add(new TaskChange(task.Id, task.Name, ReasonRetired));
+            }
+            else
+            {
+                keep.Add(task);
             }
         }
 
-        return new Plan(newKeys, closures);
+        return new Plan(newKeys, closures, keep);
     }
 
     /// <summary>

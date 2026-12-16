@@ -72,11 +72,12 @@ public class ChallengeSyncPlanTests
 
         Assert.That(plan.Closures, Has.Count.EqualTo(1));
         Assert.That(plan.Closures[0].TaskId, Is.EqualTo(9));
-        Assert.That(plan.Closures[0].NewStatus, Is.EqualTo(MaprouletteApi.StatusAlreadyFixed));
+        Assert.That(plan.Closures[0].Reason, Is.EqualTo(ChallengeSyncPlan.ReasonResolved));
+        Assert.That(plan.Keep, Is.Empty);
     }
 
     [Test]
-    public void ClosesATaskAsDeletedWhenTheStationLeavesTheFeed()
+    public void ClosesATaskWhenTheStationLeavesTheFeed()
     {
         var plan = ChallengeSyncPlan.Build(
             desiredKeys: System.Array.Empty<string>(),
@@ -84,7 +85,8 @@ public class ChallengeSyncPlanTests
             resolvedKeys: Set(),
             retiredKeys: Set("7001"));
 
-        Assert.That(plan.Closures.Single().NewStatus, Is.EqualTo(MaprouletteApi.StatusDeleted));
+        Assert.That(plan.Closures.Single().Reason, Is.EqualTo(ChallengeSyncPlan.ReasonRetired));
+        Assert.That(plan.Keep, Is.Empty);
     }
 
     [Test]
@@ -134,6 +136,35 @@ public class ChallengeSyncPlanTests
             retiredKeys: Set());
 
         Assert.That(plan.Closures, Is.Empty);
+        // An upload closes whatever it leaves out, so not closing means sending it again.
+        Assert.That(plan.Keep.Select(t => t.Name), Is.EqualTo(new[] { "7001" }));
+    }
+
+    [Test]
+    public void ClosedTasksAreNeitherNewNorKept()
+    {
+        // Uploading a closed task's key reopens it.
+        var live = new[]
+        {
+            Task(1, "a", MaprouletteApi.StatusDeleted),
+            Task(2, "b", MaprouletteApi.StatusClosed),
+            Task(3, "c", MaprouletteApi.StatusFixed),
+        };
+
+        var plan = ChallengeSyncPlan.Build(new[] { "a", "b", "c" }, live, Set(), Set());
+
+        Assert.That(plan.IsEmpty, Is.True);
+        Assert.That(plan.Keep, Is.Empty);
+    }
+
+    [Test]
+    public void KeysAreComparedIgnoringCase()
+    {
+        // As MapRoulette does: "ABC" would update the task "abc", not create one.
+        var plan = ChallengeSyncPlan.Build(
+            new[] { "ABC" }, new[] { Task(1, "abc", MaprouletteApi.StatusCreated) }, Set(), Set());
+
+        Assert.That(plan.NewKeys, Is.Empty);
     }
 
     [Test]
@@ -167,6 +198,7 @@ public class ChallengeSyncPlanTests
             retiredKeys: Set("@43.65,-79.4"));
 
         Assert.That(plan.Closures, Is.Empty);
+        Assert.That(plan.Keep, Has.Count.EqualTo(1));
     }
 
     [Test]

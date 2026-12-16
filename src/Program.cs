@@ -70,6 +70,8 @@ try
     var commitOption = new Option<bool>("--commit-baseline") { Description = "Commit the refreshed GeoJSON as the next baseline when it changed", Recursive = true };
     root.Options.Add(yesOption);
     root.Options.Add(commitOption);
+    var dryRunOption = new Option<bool>("--dry-run") { Description = "Fetch and compare, list the MapRoulette tasks a sync would create or close, and change nothing there. Needs no access token", Recursive = true };
+    root.Options.Add(dryRunOption);
 
     // run command & root default. The argument takes a single id, a comma-separated
     // list, or "all" - operating six systems by hand was the main daily friction.
@@ -82,7 +84,8 @@ try
         ConsoleUI.IsVerbose = parseResult.GetValue(verboseOption);
         ConsoleUI.IsQuiet = parseResult.GetValue(quietOption);
         PromptService.AutoConfirm = parseResult.GetValue(yesOption);
-        BaselineCommitter.Enabled = parseResult.GetValue(commitOption);
+        MaprouletteSync.DryRun = parseResult.GetValue(dryRunOption);
+        BaselineCommitter.Enabled = parseResult.GetValue(commitOption) && !MaprouletteSync.DryRun;
         ConsoleUI.ConfigureLogging();
 
         var spec = parseResult.GetValue(systemIdArg) ?? "";
@@ -112,7 +115,6 @@ try
                 // Keep going: one system's dead GBFS feed must not cost us the
                 // other five. The failures are reported together at the end.
                 Log.Error(ex, "System {Id} failed", id);
-                ConsoleUI.PrintError($"System {id} failed: {ex.Message}");
                 failures.Add($"{id}: {ex.Message}");
             }
         }
