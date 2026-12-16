@@ -100,6 +100,18 @@ public static class ChallengeSyncPlan
     private static bool IsPositionKey(string key) => key.StartsWith('@');
 
     /// <summary>
+    /// Whether the feed is too small for "not in the feed" to mean "gone".
+    ///
+    /// Bixi lists only its winter network from November to April: 262 stations of
+    /// some 1100 in December 2026. The rest come back in spring, and the sync would
+    /// have asked mappers to delete 794 of them. Compared with OSM rather than with
+    /// last week's feed, because the feed shrinks over several weeks. Year-round
+    /// systems are at 97% or more.
+    /// </summary>
+    public static bool IsPartialFeed(int osmCount, int gbfsCount, double minShareOfOsm = 0.9) =>
+        gbfsCount < osmCount * minShareOfOsm;
+
+    /// <summary>
     /// Refuse to act on a fetch that looks truncated.
     ///
     /// A scheduled run has nobody watching it, and Overpass rate-limits cloud

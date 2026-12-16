@@ -189,6 +189,40 @@ public class MaprouletteSyncTests
     }
 
     [Test]
+    public async Task AWinterFeedNeitherRemovesStationsNorClosesTheirTasks()
+    {
+        const int removed = 102;
+        var manifest = MaprouletteManifest.Load(_system.Name);
+        manifest.Challenges["removed"] = new() { ChallengeId = removed, Name = "removed" };
+        manifest.Save(_system.Name);
+        _server.Challenges[removed] = new() { ("really-deleted", 0), ("back", 0), ("open", 0) };
+        _server.Challenges[Added].Add(("hibernating", 0));
+        File.WriteAllText(FileManager.GetSystemFullPath(_system.Name, "bikeshare_extra_in_osm.geojson"), Line("asleep", "x"));
+
+        var outcome = await MaprouletteSync.RefreshAsync(_system,
+            osmKeys: new HashSet<string> { "asleep", "back", "open" },
+            gbfsKeys: new HashSet<string> { "back" }, isPartialFeed: true);
+
+        Assert.That(outcome.Failures, Is.Empty);
+        Assert.That(outcome.Created, Is.EqualTo(0));
+        Assert.That(StatusOf(Added, "hibernating"), Is.EqualTo(0));
+        Assert.That(StatusOf(removed, "open"), Is.EqualTo(0));
+        // Presence is still evidence: in the feed again, or gone from OSM.
+        Assert.That(StatusOf(removed, "back"), Is.EqualTo(MaprouletteApi.StatusClosed));
+        Assert.That(StatusOf(removed, "really-deleted"), Is.EqualTo(MaprouletteApi.StatusClosed));
+    }
+
+    [TestCase(1134, 262, true)]   // Bixi, December 2026
+    [TestCase(1134, 901, true)]   // Bixi, two weeks into the shutdown
+    [TestCase(1134, 1108, false)] // Bixi, September
+    [TestCase(270, 262, false)]   // Mobi
+    [TestCase(1082, 1085, false)] // Toronto
+    public void PartialFeedIsToldFromAFullOne(int osm, int gbfs, bool partial)
+    {
+        Assert.That(ChallengeSyncPlan.IsPartialFeed(osm, gbfs), Is.EqualTo(partial));
+    }
+
+    [Test]
     public async Task NothingToChangeMeansNoUpload()
     {
         _server.Challenges[Added].Add(("a", 0));

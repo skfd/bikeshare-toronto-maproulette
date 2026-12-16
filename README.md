@@ -95,7 +95,7 @@ place rather than creating a new one, which is what makes running on a schedule 
 | Station disappears from GBFS | The task is closed — it no longer describes anything real. |
 | Mapper marked it *Not an Issue* / *Too Difficult* | Never touched. Only `created` and `skipped` tasks are ever modified. |
 
-Three rules make this safe to run unattended:
+Four rules make this safe to run unattended:
 
 - **Tasks are only closed on primary evidence** from that run's fetches — the
   station appearing in OSM, or leaving the GBFS feed. Never because it merely fell
@@ -105,6 +105,9 @@ Three rules make this safe to run unattended:
   no "add" or "close": a PUT replaces the whole set, closing open tasks it leaves
   out and reopening closed ones it includes. If the tool cannot read the complete
   current list, it uploads nothing.
+- **A partial feed removes nothing.** Bixi lists only its winter stations from
+  November to April. When the feed has under 90% of the stations OSM has, a station
+  missing from the feed creates no removal task and closes no task.
 - **A fetch that looks truncated aborts the run** before anything is closed. If
   the OSM query returns nothing, or under half the stations seen last time, the run
   fails loudly instead of closing every open task.

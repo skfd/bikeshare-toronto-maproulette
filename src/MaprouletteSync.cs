@@ -51,11 +51,17 @@ public static class MaprouletteSync
     /// <param name="osmKeys">Every station key present in this run's OSM fetch.</param>
     /// <param name="gbfsKeys">Every station key present in this run's GBFS fetch.</param>
     /// <param name="isNewSystem">First run for this system: no removal tasks.</param>
+    /// <param name="isPartialFeed">
+    /// The feed leaves out many stations that exist (see
+    /// <see cref="ChallengeSyncPlan.IsPartialFeed"/>), so a station's absence from it
+    /// creates no removal task and closes no task.
+    /// </param>
     public static async Task<SyncOutcome> RefreshAsync(
         BikeShareSystem system,
         IReadOnlySet<string> osmKeys,
         IReadOnlySet<string> gbfsKeys,
-        bool isNewSystem = false)
+        bool isNewSystem = false,
+        bool isPartialFeed = false)
     {
         var manifest = MaprouletteManifest.Load(system.Name);
         manifest.ProjectId = system.MaprouletteProjectId;
@@ -79,7 +85,7 @@ public static class MaprouletteSync
 
             try
             {
-                var (added, shut) = await RefreshKindAsync(system, kind, manifest, osmKeys, gbfsKeys, notes, failures);
+                var (added, shut) = await RefreshKindAsync(system, kind, manifest, osmKeys, gbfsKeys, isPartialFeed, notes, failures);
                 created += added;
                 closed += shut;
             }
@@ -102,12 +108,15 @@ public static class MaprouletteSync
         MaprouletteManifest manifest,
         IReadOnlySet<string> osmKeys,
         IReadOnlySet<string> gbfsKeys,
+        bool isPartialFeed,
         List<string> notes,
         List<string> failures)
     {
         var sourcePath = FileManager.GetSystemFullPath(system.Name, kind.SourceFile);
         var hasSource = File.Exists(sourcePath);
         var entries = hasSource ? ReadEntries(sourcePath) : new List<(string Key, string Line)>();
+
+        if (isPartialFeed && kind.Key == "removed") entries.Clear();
 
         manifest.Challenges.TryGetValue(kind.Key, out var record);
 
@@ -143,7 +152,7 @@ public static class MaprouletteSync
 
         var liveTasks = await MaprouletteApi.GetTasksAsync(record.ChallengeId);
 
-        var (resolved, retired) = Evidence(kind.Key, liveTasks, osmKeys, gbfsKeys);
+        var (resolved, retired) = Evidence(kind.Key, liveTasks, osmKeys, gbfsKeys, isPartialFeed);
         var plan = ChallengeSyncPlan.Build(entries.Select(e => e.Key), liveTasks, resolved, retired);
         if (plan.IsEmpty)
         {
@@ -223,7 +232,8 @@ public static class MaprouletteSync
         string kindKey,
         IReadOnlyList<MaprouletteApi.TaskInfo> liveTasks,
         IReadOnlySet<string> osmKeys,
-        IReadOnlySet<string> gbfsKeys)
+        IReadOnlySet<string> gbfsKeys,
+        bool isPartialFeed)
     {
         var resolved = new HashSet<string>(StringComparer.Ordinal);
         var retired = new HashSet<string>(StringComparer.Ordinal);
@@ -238,7 +248,7 @@ public static class MaprouletteSync
                 case "added":
                     // "This station is missing from OSM."
                     if (osmKeys.Contains(key)) resolved.Add(key);       // somebody mapped it
-                    else if (!gbfsKeys.Contains(key)) retired.Add(key); // the station is gone
+                    else if (!isPartialFeed && !gbfsKeys.Contains(key)) retired.Add(key); // the station is gone
                     break;
 
                 case "removed":

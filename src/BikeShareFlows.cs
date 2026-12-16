@@ -315,6 +315,17 @@ public class BikeShareFlows
             return;
         }
 
+        var isPartialFeed = ChallengeSyncPlan.IsPartialFeed(osmPoints.Count, locationsList.Count);
+        if (isPartialFeed)
+        {
+            Log.Warning("{Name}: the feed lists {Gbfs} stations but OSM has {Osm}; treating the feed as partial",
+                system.Name, locationsList.Count, osmPoints.Count);
+            ConsoleUI.PrintWarning(
+                $"The feed lists {locationsList.Count} stations but OSM has {osmPoints.Count}, as when a system shrinks for winter. " +
+                "No removal tasks will be created, and no task closed for being absent from the feed.");
+            summary.PartialFeed = true;
+        }
+
         MaprouletteSync.SyncOutcome outcome;
         try
         {
@@ -338,7 +349,7 @@ public class BikeShareFlows
                 .Select(p => p.id)
                 .ToHashSet(StringComparer.Ordinal);
 
-            outcome = await MaprouletteSync.RefreshAsync(system, osmKeys, gbfsKeys, isNewSystem);
+            outcome = await MaprouletteSync.RefreshAsync(system, osmKeys, gbfsKeys, isNewSystem, isPartialFeed);
             summary.NewLocationTasksCreated = outcome.Created > 0 && !MaprouletteSync.DryRun;
             summary.DuplicateTasksCreated = summary.NewLocationTasksCreated && summary.DuplicatesFileExists;
             summary.TasksClosed = outcome.Closed;
@@ -663,7 +674,11 @@ public class BikeShareFlows
             }
         }
 
-        if (summary.ExtraInOsm > 0)
+        if (summary.PartialFeed)
+        {
+            items.Add($"Nothing to remove: the feed lists far fewer stations than OSM, as in a winter season, so the {summary.ExtraInOsm} OSM station(s) not in it were ignored.");
+        }
+        else if (summary.ExtraInOsm > 0)
         {
             items.Add($"Review bikeshare_extra_in_osm.geojson — {summary.ExtraInOsm} OSM station(s) not present in GBFS.");
         }
@@ -723,6 +738,7 @@ public class BikeShareFlows
         public int RefConflicts { get; set; }
         public int RefConflictAutoFixes { get; set; }
         public bool DuplicatesFileExists { get; set; }
+        public bool PartialFeed { get; set; }
         public bool DuplicateTasksCreated { get; set; }
         public bool NewLocationTasksCreated { get; set; }
         public int TasksClosed { get; set; }
